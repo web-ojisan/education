@@ -21,3 +21,4 @@
 | [0014](0014-adult-flag-and-compare.md) | 「おとな」の印と、くらべる画面 | 採用 |
 | [0015](0015-recitation-mode.md) | おんどく（暗唱テストの練習） | 採用 |
 | [0016](0016-cycle-length.md) | 1サイクルの長さ | 採用 |
+| [0017](0017-cloud-sync.md) | Firebase でのログインと、記録の同期 | 採用 |

@@ -586,6 +586,10 @@ button, summary { font-family: var(--font-body); }
   font-family: var(--font-body); font-size: 18px; font-weight: 700;
   padding: 8px 10px; border: 3px solid var(--ink); border-radius: 8px; background: #fff; color: var(--ink);
 }
+.cloud { display: flex; align-items: center; gap: 10px; border-top: 2px dashed var(--ink); padding-top: 12px; }
+.cloud[hidden] { display: none; }
+.cloud span { flex: 1; min-width: 0; font-size: 12px; font-weight: 700; color: var(--muted); line-height: 1.5; overflow-wrap: anywhere; }
+.cloud .btn { flex: none; font-size: 13px; padding: 6px 12px; box-shadow: 2px 2px 0 var(--ink); }
 .who-note { margin: 0; font-size: 13px; color: var(--hit); font-weight: 700; min-height: 1.4em; }
 .cycle-nums { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .cycle-nums div { border: 3px solid var(--ink); border-radius: 10px; padding: 10px 6px; text-align: center; font-size: 13px; font-weight: 700; }
@@ -878,6 +882,10 @@ button, summary { font-family: var(--font-body); }
       <label class="adult"><input id="whoAdult" type="checkbox">おとな（パパ・ママなど）</label>
     </form>
     <p class="who-note" id="whoNote" aria-live="polite"></p>
+    <div class="cloud" id="cloud" hidden>
+      <span id="cloudState" aria-live="polite"></span>
+      <button class="btn" id="cloudBtn" type="button">Googleでログイン</button>
+    </div>
   </div>
 </div>
 
@@ -1887,12 +1895,13 @@ button, summary { font-family: var(--font-body); }
   /* ---------- 記録（localStorage） ---------- */
   const KEY = 'kuku-punch-v2', OLD_KEY = 'kuku-punch-v1';
   const MAX_PLAYERS = 5;
+  const MAX_KEEP = 10;  // ほかの端末の記録と合わさった時だけ、5人をこえて持てる（→ ADR 0017）
   const KEEP = 5;       // マスごとに残す回数
   const RECENT = 3;     // 判定に使う直近の回数
   const TOO_LONG = 30000; // これより長い回答は席を外したとみなして記録しない
   const ALL_DANS = [1, 2, 3, 4, 5, 6, 7, 8, 9];
   const newProfile = name => ({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name, th: 2000, dans: ALL_DANS.slice(), cells: {}, worst: null, type: 'seq', level: 0, unlocked: 0, lock: null, form: 'norm', holes: {}, seq: {}, adult: false, hc: {}, inbox: [],
-    play: 'tap', readOrder: 'up', readHint: 'full', readSec: 20, read: {}, len: 'full', pos: 0 });
+    play: 'tap', readOrder: 'up', readHint: 'full', readSec: 20, read: {}, len: 'full', pos: 0, t: 0 });
   function clean(p) {            // 保存データが壊れていても動くように整える
     if (!p || typeof p !== 'object') return null;
     const out = newProfile(String(p.name || 'プレイヤー').slice(0, 8));
@@ -1918,14 +1927,21 @@ button, summary { font-family: var(--font-body); }
     if (Array.isArray(p.inbox)) out.inbox = p.inbox.filter(m => m && typeof m.from === 'string' && Number.isFinite(m.a) && ['win', 'lose', 'new'].includes(m.kind)).slice(-20);
     if (FORMS.some(f => f[0] === p.form)) out.form = p.form;
     if (Number.isInteger(p.worst) && p.worst >= 0) out.worst = p.worst;
+    if (Number.isFinite(p.t) && p.t > 0) out.t = p.t;
+    return out;
+  }
+  function cleanDel(d) {
+    const out = {};
+    if (d && typeof d === 'object') Object.keys(d).sort((a, b) => d[b] - d[a]).slice(0, 50).forEach(id => { if (Number.isFinite(d[id])) out[id] = d[id]; });
     return out;
   }
   const DATA_V = 3;     // 3：じゅんばんの記録を九九の表から分けた。それより前の表は順番とばらばらが混ざっているので消す
-  let store = { v: DATA_V, profiles: [], last: null };
+  let store = { v: DATA_V, profiles: [], last: null, del: {} };   // del：消した人の id → 消した時刻（ほかの端末にも伝えるため）
   try {
     const d = JSON.parse(localStorage.getItem(KEY) || 'null');
     if (d && Array.isArray(d.profiles)) {
-      store.profiles = d.profiles.map(clean).filter(Boolean).slice(0, MAX_PLAYERS);
+      store.profiles = d.profiles.map(clean).filter(Boolean).slice(0, MAX_KEEP);
+      store.del = cleanDel(d.del);
       store.last = d.last || null;
       if (d.v !== DATA_V) store.profiles.forEach(p => {       // 混ざった記録と、それで解放したモードを消して数え直す
         p.cells = {}; p.seq = {}; p.unlocked = 0; p.level = 0;
@@ -1939,7 +1955,47 @@ button, summary { font-family: var(--font-body); }
   } catch (e) {}
   let data = store.profiles.find(p => p.id === store.last) || newProfile('');   // いま遊んでいる人
   let paused = true, gen = 0;
-  function save() { try { localStorage.setItem(KEY, JSON.stringify(store)); } catch (e) {} }
+  // 人ごとに「最後に変わった時刻 t」を持つ。前に保存した中身とくらべて、変わった人だけ時刻を進める
+  const body = p => JSON.stringify(Object.assign({}, p, { t: 0 }));
+  const snap = {};
+  store.profiles.forEach(p => { snap[p.id] = body(p); });
+  function save(quiet) {
+    const now = Date.now();
+    store.profiles.forEach(p => { const s = body(p); if (snap[p.id] !== s) { p.t = now; snap[p.id] = s; } });
+    try { localStorage.setItem(KEY, JSON.stringify(store)); } catch (e) {}
+    if (!quiet && cloud.sync) cloud.sync(8000);       // 少し待ってから、まとめてクラウドへ（→ ADR 0017）
+  }
+
+  /* ---------- クラウドとの同期（中身は cloud.js。ログインしていなければ何もしない） ---------- */
+  const cloud = window.kukuStore = { sync: null, merge: cloudMerge };
+  const idle = () => !$('who').hidden && $('settings').hidden;   // 名前えらびで止まっている間だけ、手元の記録を入れ替えてよい
+  // クラウドの中身（JSON の文字列。まだ無ければ null）と手元の記録を合わせ、クラウドに置く文字列を返す。
+  // 人ごとに新しい方を残す。消した人は、消した後に記録が変わっていなければ消えたままにする。
+  function cloudMerge(json) {
+    let r = null;
+    try { r = json ? JSON.parse(json) : null; } catch (e) {}
+    if (r && r.v > DATA_V) return null;               // 新しい版のアプリが書いた記録。古い版では触らない
+    const theirs = r && r.v === DATA_V && Array.isArray(r.profiles) ? r.profiles.map(clean).filter(Boolean) : [];
+    const del = cleanDel(r && r.del);
+    Object.keys(store.del).forEach(id => { del[id] = Math.max(del[id] || 0, store.del[id]); });
+    const map = new Map(store.profiles.map(p => [p.id, p]));
+    theirs.forEach(p => { const q = map.get(p.id); if (!q || p.t > q.t) map.set(p.id, p); });
+    const busy = !idle();
+    if (busy && map.has(data.id)) map.set(data.id, data);            // 遊んでいる最中の人は、手元をそのまま使う
+    let list = [...map.values()].filter(p => (busy && p === data) || !(del[p.id] >= p.t));
+    list.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));   // id は作った時刻で始まるので、どの端末でも作った順に並ぶ
+    list = list.slice(0, MAX_KEEP);
+    const before = JSON.stringify([store.profiles, store.del]);
+    store.profiles = list; store.del = del;
+    if (JSON.stringify([list, del]) !== before) {
+      list.forEach(p => { snap[p.id] = body(p); });   // 取りこんだ分は「手元で変えた」と数えない
+      if (!busy) data = list.find(p => p.id === data.id) || data;
+      if (!list.some(p => p.id === store.last)) store.last = null;
+      try { localStorage.setItem(KEY, JSON.stringify(store)); } catch (e) {}
+      if (!busy) openWho(true);
+    }
+    return JSON.stringify({ v: DATA_V, profiles: list, del });
+  }
   const cellKey = (a, b) => a + 'x' + b;
   // hole=true は穴あき問題（3×□=12）。ふつうの九九とは別の表に記録する
   function record(a, b, ms, ok, hole) {
@@ -2675,7 +2731,8 @@ button, summary { font-family: var(--font-body); }
       p.lock ? '🔒' : '',
     ].filter(Boolean).join('｜');
   }
-  function openWho() {
+  function openWho(keep) {       // keep=true：同期で一覧だけ描き直す（入力中の名前やフォーカスはそのまま）
+    keep = keep === true;
     paused = true;
     const list = $('whoList'); list.textContent = '';
     store.profiles.forEach(p => {
@@ -2707,15 +2764,18 @@ button, summary { font-family: var(--font-body); }
         }
         clearTimeout(armed);
         store.profiles = store.profiles.filter(x => x !== p);
+        store.del[p.id] = Date.now();
         if (store.last === p.id) store.last = null;
         save(); openWho();
       });
       row.append(pick, gear, del); list.appendChild(row);
     });
     $('whoForm').hidden = store.profiles.length >= MAX_PLAYERS;
-    $('whoNote').textContent = '';
     $('whoTitle').textContent = store.profiles.length ? 'だれが遊ぶ？' : '名前を入れてね';
+    if (keep) return;
+    $('whoNote').textContent = store.profiles.length > MAX_PLAYERS ? 'ほかの端末の記録と合わさって5人をこえています。同じ人が2つある時は、片方を消してください。' : '';
     $('who').hidden = false;
+    if (cloud.sync) cloud.sync(0);                    // 名前えらびを開くたびに、ほかの端末の記録を取りこむ
     const first = list.querySelector('.pick.last') || list.querySelector('.pick') || $('whoName');
     try { first.focus({ preventScroll: true }); } catch (e) {}
   }
@@ -2785,5 +2845,7 @@ button, summary { font-family: var(--font-body); }
   checkRotate();
 })();
 </script>
+<script src="firebase-config.js"></script>
+<script type="module" src="cloud.js"></script>
 </body>
 </html>

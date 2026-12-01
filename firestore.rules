@@ -1,0 +1,14 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 記録は、ログインした本人の文書 users/{uid} だけ。ほかの人の文書は読むことも書くこともできない。
+    // 中身は { json: 記録をまとめた文字列, t: 書いた時刻 }（→ docs/adr/0017-cloud-sync.md）
+    match /users/{uid} {
+      allow read, delete: if request.auth != null && request.auth.uid == uid;
+      allow create, update: if request.auth != null && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['json', 't'])
+        && request.resource.data.json is string
+        && request.resource.data.json.size() < 900000;
+    }
+  }
+}
